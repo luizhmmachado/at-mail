@@ -5,7 +5,7 @@ import { decrypt, encrypt, hashToken, matchesPkceChallenge, opaqueToken } from '
 import { openDb, type Db } from './db.js';
 import { exchangeCode, getUser, revokeToken, SyncError } from './google.js';
 import { body, cors, html, InvalidJsonBodyError, json, PayloadTooLargeError } from './http.js';
-import { createChatReaction, fetchChat, fetchChatImage, fetchGmail, isValidEmailAddress, markChatSpaceRead, markChatThreadRead, markGmailMessagesRead, moveGmailThreads, searchGmail, sendChat, sendChatToSpace, sendGmail, setGmailThreadStarred, type GmailAttachmentPayload } from './providers.js';
+import { createChatReaction, fetchChat, fetchChatImage, fetchGmail, fetchGmailAttachment, isValidEmailAddress, markChatSpaceRead, markChatThreadRead, markGmailMessagesRead, moveGmailThreads, searchGmail, sendChat, sendChatToSpace, sendGmail, setGmailThreadStarred, type GmailAttachmentPayload } from './providers.js';
 import { readVault, writeVault, type VaultRecord } from './vault.js';
 import { runMobilePushPoll } from './push.js';
 
@@ -438,6 +438,31 @@ export async function createAppServer(config: SyncConfig, database?: Db): Promis
           const downloadUrl = typeof input.downloadUrl === 'string' ? input.downloadUrl : undefined;
           const image = await fetchChatImage(db, config, userId, accountId, attachmentName, downloadUrl);
           return json(res, 200, image, headers);
+        }
+        if (req.method === 'POST' && (url.pathname === '/messages/attachment' || url.pathname === '/api/messages/attachment')) {
+          const input = await body(req);
+          const accountId = String(input.accountId ?? '');
+          const messageId = String(input.messageId ?? '');
+          const attachmentId = String(input.attachmentId ?? '');
+          if (!/^[A-Za-z0-9_-]+$/.test(messageId) || !/^[A-Za-z0-9_-]+$/.test(attachmentId)) {
+            return json(res, 400, { error: 'anexo inválido' }, headers);
+          }
+          const account = (await db.query<{ id: string }>(
+            "SELECT id FROM atmail_accounts WHERE id = $1 AND user_id = $2 AND provider = 'gmail'",
+            [accountId, userId]
+          )).rows[0];
+          if (!account) return json(res, 404, { error: 'conta não encontrada' }, headers);
+          try {
+            const attachment = await fetchGmailAttachment(db, config, userId, accountId, messageId, attachmentId);
+            return json(res, 200, attachment, headers);
+          } catch (error) {
+            const status = (error as Error & { status?: number }).status;
+            if (status === 404) return json(res, 404, { error: 'anexo não encontrado' }, headers);
+            if (error instanceof Error && /anexo (?:inválido|excede|não)/.test(error.message)) {
+              return json(res, 400, { error: error.message }, headers);
+            }
+            throw error;
+          }
         }
         if (req.method === 'POST' && (url.pathname === '/search/emails' || url.pathname === '/api/search/emails')) {
           const input = await body(req);

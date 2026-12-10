@@ -1,6 +1,7 @@
 import { createElement, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactElement } from 'react';
 import { ActivityIndicator, Image, Linking, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { File, Paths } from 'expo-file-system';
 import {
   formatRelativeTime,
   groupChatMessageThreads,
@@ -35,6 +36,13 @@ export interface ReaderPaneProps {
   onSend?: (thread: UnifiedThread, body: string, chatThreadName?: string, attachments?: NewMessageAttachment[], formatted?: boolean) => Promise<void>;
   onReactChat?: (message: ChatMessage, emoji: string) => Promise<void>;
   onLoadChatImage?: (accountId: string, attachmentName: string, downloadUrl?: string) => Promise<string>;
+  onDownloadEmailAttachment?: (accountId: string, attachment: Attachment) => Promise<EmailAttachmentFile>;
+}
+
+export interface EmailAttachmentFile {
+  base64: string;
+  mimeType: string;
+  fileName: string;
 }
 
 /**
@@ -44,7 +52,7 @@ export interface ReaderPaneProps {
  * aberta, com o compositor de 132 px ao pé da coluna.
  */
 
-export function ReaderPane({ thread, onBack, onSend, onReactChat, onLoadChatImage }: ReaderPaneProps): ReactElement {
+export function ReaderPane({ thread, onBack, onSend, onReactChat, onLoadChatImage, onDownloadEmailAttachment }: ReaderPaneProps): ReactElement {
   const theme = useTheme();
   const store = useAppStore();
   const snapshot = useMailSnapshot();
@@ -280,9 +288,9 @@ export function ReaderPane({ thread, onBack, onSend, onReactChat, onLoadChatImag
           ) : (
             messages.map((message, index) =>
               index === messages.length - 1 ? (
-                <CurrentMessage key={message.id} message={message} />
+                <CurrentMessage key={message.id} message={message} onDownloadAttachment={onDownloadEmailAttachment} />
               ) : (
-                <EarlierMessage key={message.id} message={message} />
+                <EarlierMessage key={message.id} message={message} onDownloadAttachment={onDownloadEmailAttachment} />
               )
             )
           )}
@@ -647,7 +655,7 @@ function ConversationHeading({
   );
 }
 
-function EarlierMessage({ message }: { message: MailMessage }): ReactElement {
+function EarlierMessage({ message, onDownloadAttachment }: { message: MailMessage; onDownloadAttachment?: ReaderPaneProps['onDownloadEmailAttachment'] }): ReactElement {
   const theme = useTheme();
   const sender = message.participants[0];
   return (
@@ -680,11 +688,18 @@ function EarlierMessage({ message }: { message: MailMessage }): ReactElement {
         </Text>
       </View>
       <MessageBody message={message} role="earlierBody" color={theme.colors.textSecondary} />
+      {isEmailMessage(message) && message.attachments.length > 0 && (
+        <View style={{ gap: theme.space[2], marginTop: theme.space[2] }}>
+          {message.attachments.map((attachment) => (
+            <AttachmentCard key={attachment.id} attachment={attachment} accountId={message.accountId} onDownload={onDownloadAttachment} />
+          ))}
+        </View>
+      )}
     </View>
   );
 }
 
-function CurrentMessage({ message }: { message: MailMessage }): ReactElement {
+function CurrentMessage({ message, onDownloadAttachment }: { message: MailMessage; onDownloadAttachment?: ReaderPaneProps['onDownloadEmailAttachment'] }): ReactElement {
   const theme = useTheme();
   const sender = message.participants[0];
   return (
@@ -724,7 +739,7 @@ function CurrentMessage({ message }: { message: MailMessage }): ReactElement {
       {isEmailMessage(message) && message.attachments.length > 0 && (
         <View style={{ gap: theme.space[2], marginTop: theme.space[4] }}>
           {message.attachments.map((attachment) => (
-            <AttachmentCard key={attachment.id} attachment={attachment} />
+            <AttachmentCard key={attachment.id} attachment={attachment} accountId={message.accountId} onDownload={onDownloadAttachment} />
           ))}
         </View>
       )}
@@ -1217,35 +1232,106 @@ function parseEmailColor(value: string): [number, number, number] | undefined {
   return [channelValue(rgb[1] ?? '0'), channelValue(rgb[2] ?? '0'), channelValue(rgb[3] ?? '0')];
 }
 
-function AttachmentCard({ attachment }: { attachment: Attachment }): ReactElement {
+function AttachmentCard({ attachment, accountId, onDownload }: { attachment: Attachment; accountId: string; onDownload?: ReaderPaneProps['onDownloadEmailAttachment'] }): ReactElement {
   const theme = useTheme();
+  const [downloading, setDownloading] = useState(false);
+  const [error, setError] = useState<string>();
+  const hasProviderIds = attachment.providerMessageId !== undefined && attachment.providerAttachmentId !== undefined;
+  const available = onDownload !== undefined;
+  async function open(): Promise<void> {
+    if (onDownload === undefined || downloading) return;
+    setDownloading(true);
+    setError(undefined);
+    try {
+      await saveEmailAttachment(await onDownload(accountId, attachment));
+    } catch (downloadError) {
+      setError(downloadError instanceof Error ? downloadError.message : 'Não foi possível baixar o anexo.');
+    } finally {
+      setDownloading(false);
+    }
+  }
   return (
-    <View
-      accessibilityLabel={`Anexo ${attachment.fileName}`}
-      style={{
-        width: 292,
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: theme.space[3],
-        paddingHorizontal: 14,
-        height: 52,
-        borderRadius: theme.radius.lg,
-        borderWidth: theme.border.hairline,
-        borderColor: theme.colors.borderSubtle,
-        backgroundColor: theme.colors.surfaceSunken
-      }}
-    >
-      <Glyph name="file" size={21} color={theme.colors.textSecondary} />
-      <View style={{ flex: 1 }}>
-        <Text numberOfLines={1} style={{ ...typeStyle(theme, 'composeLabel'), color: theme.colors.textPrimary }}>
-          {attachment.fileName}
+    <View style={{ width: 292, maxWidth: '100%', gap: 4 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Baixar anexo ${attachment.fileName}`}
+        accessibilityState={{ disabled: !available, busy: downloading }}
+        disabled={!available || downloading}
+        onPress={() => void open()}
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: theme.space[3],
+          paddingHorizontal: 14,
+          height: 52,
+          borderRadius: theme.radius.lg,
+          borderWidth: theme.border.hairline,
+          borderColor: theme.colors.borderSubtle,
+          backgroundColor: theme.colors.surfaceSunken,
+          opacity: available ? 1 : 0.65
+        }}
+      >
+        <Glyph name="file" size={21} color={theme.colors.textSecondary} />
+        <View style={{ flex: 1 }}>
+          <Text numberOfLines={1} style={{ ...typeStyle(theme, 'composeLabel'), color: theme.colors.textPrimary }}>
+            {attachment.fileName}
+          </Text>
+          <Text numberOfLines={1} style={{ ...typeStyle(theme, 'composeHint'), color: theme.colors.textSecondary }}>
+            {extensionLabel(attachment)} · {formatBytes(attachment.sizeInBytes)} · {hasProviderIds ? 'Baixar' : 'Indisponível'}
+          </Text>
+        </View>
+        {downloading
+          ? <ActivityIndicator accessibilityLabel="Baixando anexo" color={theme.colors.accent} />
+          : available ? <Glyph name="download" size={18} color={theme.colors.textSecondary} /> : null}
+      </Pressable>
+      {error !== undefined && (
+        <Text accessibilityRole="alert" style={{ ...typeStyle(theme, 'composeHint'), color: theme.colors.danger }}>
+          {error}
         </Text>
-        <Text style={{ ...typeStyle(theme, 'composeHint'), color: theme.colors.textSecondary }}>
-          {extensionLabel(attachment)} · {formatBytes(attachment.sizeInBytes)}
-        </Text>
-      </View>
+      )}
     </View>
   );
+}
+
+function base64ToBytes(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+function safeAttachmentFileName(fileName: string): string {
+  const normalized = fileName
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{N}._\- ]+/gu, '_')
+    .replace(/^[.\s]+/, '')
+    .trim();
+  return normalized.length > 0 ? normalized.slice(0, 120) : 'anexo';
+}
+
+async function saveEmailAttachment(file: EmailAttachmentFile): Promise<void> {
+  const fileName = safeAttachmentFileName(file.fileName);
+  const mimeType = file.mimeType || 'application/octet-stream';
+  if (Platform.OS === 'web') {
+    const blob = new Blob([base64ToBytes(file.base64)], { type: mimeType });
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = fileName;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    return;
+  }
+  const target = new File(Paths.cache, fileName);
+  target.create({ intermediates: true, overwrite: true });
+  await target.write(file.base64, { encoding: 'base64' });
+  if (await target.canPreview({ mimeType })) {
+    await target.preview({ mimeType, title: file.fileName });
+    return;
+  }
+  await Linking.openURL(target.uri);
 }
 
 function senderName(message: MailMessage): string {

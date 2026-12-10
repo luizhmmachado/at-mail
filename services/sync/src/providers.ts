@@ -522,6 +522,92 @@ export function extractGmailBodies(payload: any): { bodyText: string; bodyHtml?:
   return bodyHtml === undefined ? { bodyText } : { bodyText, bodyHtml };
 }
 
+export interface GmailAttachmentPart {
+  attachmentId: string;
+  fileName: string;
+  mimeType: string;
+  sizeInBytes: number;
+}
+
+const GMAIL_ID_PATTERN = /^[A-Za-z0-9_-]{1,1024}$/;
+const DEFAULT_ATTACHMENT_MIME = 'application/octet-stream';
+const ATTACHMENT_MIME_PATTERN = /^[\w!#$&^_.+-]+\/[\w!#$&^_.+-]+$/;
+
+/**
+ * Percorre a árvore MIME do Gmail e devolve as partes anexadas. Imagens inline
+ * (Content-ID/Disposition inline) continuam sendo tratadas pelo resolvedor de
+ * `cid:`, então não entram na lista de anexos baixáveis.
+ */
+export function extractGmailAttachments(payload: any): GmailAttachmentPart[] {
+  const attachments: GmailAttachmentPart[] = [];
+  const walk = (part: any): void => {
+    if (!part || typeof part !== 'object') return;
+    const fileName = typeof part.filename === 'string' ? part.filename.trim() : '';
+    const attachmentId = typeof part.body?.attachmentId === 'string' ? part.body.attachmentId.trim() : '';
+    if (fileName.length > 0 && GMAIL_ID_PATTERN.test(attachmentId)) {
+      const disposition = header(part.headers, 'Content-Disposition').trim().toLowerCase();
+      const contentId = header(part.headers, 'Content-ID').trim();
+      const isInline = disposition.startsWith('inline') || (disposition.length === 0 && contentId.length > 0);
+      if (!isInline) {
+        const rawMime = typeof part.mimeType === 'string' ? part.mimeType.split(';')[0]?.trim().toLowerCase() ?? '' : '';
+        attachments.push({
+          attachmentId,
+          fileName: fileName.slice(0, 255),
+          mimeType: ATTACHMENT_MIME_PATTERN.test(rawMime) ? rawMime : DEFAULT_ATTACHMENT_MIME,
+          sizeInBytes: typeof part.body?.size === 'number' && Number.isFinite(part.body.size) ? part.body.size : 0
+        });
+      }
+    }
+    for (const child of part.parts ?? []) walk(child);
+  };
+  walk(payload);
+  return attachments;
+}
+
+/** Limite de download compatível com o limite de anexos do envio (3 MB). */
+export const MAX_GMAIL_ATTACHMENT_BYTES = 3 * 1024 * 1024;
+
+export interface GmailAttachmentDownload {
+  base64: string;
+  sizeInBytes: number;
+}
+
+export async function fetchGmailAttachment(
+  db: Db,
+  config: SyncConfig,
+  userId: string,
+  accountId: string,
+  messageId: string,
+  attachmentId: string
+): Promise<GmailAttachmentDownload> {
+  if (!GMAIL_ID_PATTERN.test(messageId) || !GMAIL_ID_PATTERN.test(attachmentId)) throw new Error('anexo inválido');
+  const token = await accessToken(db, config, userId, accountId);
+  const url = `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`;
+  const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+  if (!response.ok) {
+    const error = new Error(`Gmail attachment: ${response.status}`);
+    (error as Error & { status?: number }).status = response.status;
+    throw error;
+  }
+  // O Gmail devolve a parte em JSON com base64url; o limite considera o overhead.
+  const maxEncodedBytes = Math.ceil(MAX_GMAIL_ATTACHMENT_BYTES * 4 / 3) + 4096;
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxEncodedBytes) throw new Error('O anexo excede o limite de download de 3 MB.');
+  const text = await response.text();
+  if (text.length > maxEncodedBytes) throw new Error('O anexo excede o limite de download de 3 MB.');
+  let data = '';
+  try {
+    const parsed = JSON.parse(text) as { data?: unknown };
+    data = typeof parsed.data === 'string' ? parsed.data : '';
+  } catch {
+    throw new Error('O Gmail não retornou o anexo.');
+  }
+  if (data.length === 0) throw new Error('O anexo não está disponível.');
+  const bytes = Buffer.from(data, 'base64url');
+  if (bytes.length > MAX_GMAIL_ATTACHMENT_BYTES) throw new Error('O anexo excede o limite de download de 3 MB.');
+  return { base64: bytes.toString('base64'), sizeInBytes: bytes.length };
+}
+
 interface InlineImagePart {
   mimeType: string;
   data?: string;
@@ -816,7 +902,14 @@ async function mapGmailMessage(message: any, token: string, accountId: string, c
     rfcMessageId: header(headers, 'Message-ID'),
     references: [],
     folder,
-    attachments: []
+    attachments: extractGmailAttachments(payload).map((attachment) => ({
+      id: `${message.id}:${attachment.attachmentId}`,
+      fileName: attachment.fileName,
+      mimeType: attachment.mimeType,
+      sizeInBytes: attachment.sizeInBytes,
+      providerMessageId: message.id,
+      providerAttachmentId: attachment.attachmentId
+    }))
   };
 }
 

@@ -56,6 +56,10 @@ export interface Attachment {
   fileName: string;
   mimeType: string;
   sizeInBytes: number;
+  /** Mensagem do provedor que contém o anexo (id do Gmail, por exemplo). */
+  providerMessageId?: string;
+  /** Identificador da parte anexada no provedor, usado para baixar o conteúdo. */
+  providerAttachmentId?: string;
 }
 
 interface BaseMessage {

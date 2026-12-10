@@ -9,7 +9,7 @@ import { encrypt, hashToken, pkceChallenge } from '../src/crypto';
 import { databasePoolConfig, serverlessDatabaseUrl } from '../src/db';
 import { SUPABASE_CA } from '../src/supabase-ca';
 import type { Db } from '../src/db';
-import { chatDirectMessageUrl, chatMessagesUrl, chatReactionRequest, chatReplyRequest, chatSendReceipt, chatSpaceReadStateRequest, chatSpaceReadStateUrl, createDirectMessageSetupRequest, createGmailRawMessage, extractGmailBodies, fetchGmail, fetchGmailForPush, gmailAddedMessageIds, gmailHistoryUrl, gmailMessagesUrl, gmailSearchUrl, isChatMessageRead, resolveChatSpaceName } from '../src/providers';
+import { chatDirectMessageUrl, chatMessagesUrl, chatReactionRequest, chatReplyRequest, chatSendReceipt, chatSpaceReadStateRequest, chatSpaceReadStateUrl, createDirectMessageSetupRequest, createGmailRawMessage, extractGmailAttachments, extractGmailBodies, fetchGmail, fetchGmailForPush, gmailAddedMessageIds, gmailHistoryUrl, gmailMessagesUrl, gmailSearchUrl, isChatMessageRead, resolveChatSpaceName } from '../src/providers';
 import { createAppServer, type AppServer } from '../src/server';
 
 interface PendingRow {
@@ -641,6 +641,60 @@ describe('montagem MIME do e-mail', () => {
     assert.equal(bodies.bodyText, 'Oferta especial');
   });
 
+  it('lista os anexos baixáveis e ignora imagens inline', () => {
+    const payload = {
+      mimeType: 'multipart/mixed',
+      parts: [
+        {
+          mimeType: 'multipart/alternative',
+          parts: [
+            { mimeType: 'text/plain', body: { data: Buffer.from('Segue o relatório.').toString('base64url') } },
+            {
+              mimeType: 'text/html',
+              body: { data: Buffer.from('<p>Segue o relatório.</p><img src="cid:logo@atmail">').toString('base64url') }
+            }
+          ]
+        },
+        {
+          mimeType: 'application/pdf; name="relatorio.pdf"',
+          filename: 'relatorio.pdf',
+          headers: [{ name: 'Content-Disposition', value: 'attachment; filename="relatorio.pdf"' }],
+          body: { attachmentId: 'ANGjdJ-relatorio', size: 284112 }
+        },
+        {
+          mimeType: 'image/png',
+          filename: 'logo.png',
+          headers: [
+            { name: 'Content-ID', value: '<logo@atmail>' },
+            { name: 'Content-Disposition', value: 'inline; filename="logo.png"' }
+          ],
+          body: { attachmentId: 'ANGjdJ-logo', size: 4096 }
+        },
+        {
+          mimeType: 'text/plain',
+          filename: 'sem-id.txt',
+          body: { data: Buffer.from('sem attachmentId').toString('base64url') }
+        }
+      ]
+    };
+
+    assert.deepEqual(extractGmailAttachments(payload), [{
+      attachmentId: 'ANGjdJ-relatorio',
+      fileName: 'relatorio.pdf',
+      mimeType: 'application/pdf',
+      sizeInBytes: 284112
+    }]);
+  });
+
+  it('usa tipo genérico quando o MIME do anexo é inválido', () => {
+    const attachments = extractGmailAttachments({
+      mimeType: 'multipart/mixed',
+      parts: [{ mimeType: 'arquivo estranho', filename: 'nota.txt', body: { attachmentId: 'abc', size: 3 } }]
+    });
+    assert.equal(attachments[0]?.mimeType, 'application/octet-stream');
+    assert.equal(attachments[0]?.sizeInBytes, 3);
+  });
+
   it('inclui corpo UTF-8 e arquivos anexados em multipart/mixed', () => {
     const raw = createGmailRawMessage({
       to: ['destino@example.com'],
@@ -912,6 +966,55 @@ async function startLogin(app: AppServer, ip: string, platform?: string, origin?
   assert.ok(state.length >= 32, 'state precisa ter entropia suficiente');
   return { state, verifier };
 }
+
+describe('download de anexos do Gmail', () => {
+  it('baixa a parte anexada de uma mensagem da conta do usuário', async (t) => {
+    const { db, accounts, credentials } = createFakeDb();
+    accounts.set('gmail-1', { userId: 'user-1', contextId: 'work', provider: 'gmail', channel: 'email' });
+    credentials.add('gmail-1');
+    t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'test-token' });
+      assert.equal(url, 'https://gmail.googleapis.com/gmail/v1/users/me/messages/msg-1/attachments/att-1');
+      assert.equal((init?.headers as Record<string, string>).authorization, 'Bearer test-token');
+      return Response.json({ data: Buffer.from('conteúdo do anexo').toString('base64url') });
+    });
+    const app = await createAppServer(config, db);
+    const response = await call(app, 'POST', '/messages/attachment', '127.0.0.1', undefined, 'Bearer test-session', JSON.stringify({
+      accountId: 'gmail-1',
+      messageId: 'msg-1',
+      attachmentId: 'att-1'
+    }));
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.body), {
+      base64: Buffer.from('conteúdo do anexo').toString('base64'),
+      sizeInBytes: Buffer.byteLength('conteúdo do anexo')
+    });
+    await app.close();
+  });
+
+  it('recusa identificadores inválidos e conta que não pertence ao usuário sem chamar o Gmail', async (t) => {
+    const { db, accounts, credentials } = createFakeDb();
+    accounts.set('gmail-1', { userId: 'user-1', contextId: 'work', provider: 'gmail', channel: 'email' });
+    accounts.set('gmail-2', { userId: 'user-2', contextId: 'work', provider: 'gmail', channel: 'email' });
+    credentials.add('gmail-1');
+    credentials.add('gmail-2');
+    const urls: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'test-token' });
+      urls.push(url);
+      return Response.json({ data: '' });
+    });
+    const app = await createAppServer(config, db);
+    const send = (accountId: string, messageId: string, attachmentId: string) => call(app, 'POST', '/messages/attachment', '127.0.0.1', undefined, 'Bearer test-session', JSON.stringify({ accountId, messageId, attachmentId }));
+    assert.equal((await send('gmail-1', '../msg', 'att-1')).status, 400);
+    assert.equal((await send('gmail-1', 'msg-1', '../att')).status, 400);
+    assert.equal((await send('gmail-2', 'msg-1', 'att-1')).status, 404);
+    assert.deepEqual(urls, []);
+    await app.close();
+  });
+});
 
 describe('fluxo OAuth do backend', () => {
   it('reconecta somente a conta selecionada e exige state e PKCE válidos', async (t) => {

@@ -16,10 +16,10 @@ import { ensureNotificationPermission, registerPushNotifications } from './src/n
 import { awaitGoogleLogin, beginGoogleLogin, fetchAccounts, isTauriRuntime, pendingLoginState, sessionToken, setGoogleAuthRevokedHandler } from './src/auth';
 import { restoreChatEnabled, restoreThemePreference } from './src/theme-preference';
 import { SignInScreen } from './src/SignInScreen';
-import { addChatReaction, loadChatImage, removeAccount, searchEmails, sendChatMessage, sendChatReply, sendEmail, setAccountNotifications, updateAccountContexts } from './src/adapters/sync-client';
+import { addChatReaction, downloadEmailAttachment, loadChatImage, removeAccount, searchEmails, sendChatMessage, sendChatReply, sendEmail, setAccountNotifications, updateAccountContexts } from './src/adapters/sync-client';
 import { LandingScreen } from './src/LandingScreen';
 import { brand, isChatMessage } from '@mail/core';
-import type { Account, AccountId, ChatMessage, ContextId, MessageId, UnifiedThread } from '@mail/core';
+import type { Account, AccountId, Attachment, ChatMessage, ContextId, MessageId, UnifiedThread } from '@mail/core';
 import { createLocalEmailMessage, formattedEmailBody } from './src/email-send';
 import type { EmailSendRequest } from './src/email-send';
 
@@ -186,6 +186,15 @@ export default function App() {
       throw error;
     }
     void syncEngine.syncSpace(message.accountId, message.spaceId);
+  }
+
+  async function downloadEmailAttachmentFile(accountId: AccountId, attachment: Attachment): Promise<{ base64: string; mimeType: string; fileName: string }> {
+    if (DEMO_MODE) throw new Error('O download de anexos não está disponível no modo demonstração.');
+    if (attachment.providerMessageId === undefined || attachment.providerAttachmentId === undefined) {
+      throw new Error('Este anexo ainda não está disponível para download. Atualize a caixa de entrada e tente novamente.');
+    }
+    const result = await downloadEmailAttachment(accountId, attachment.providerMessageId, attachment.providerAttachmentId);
+    return { base64: result.base64, mimeType: attachment.mimeType, fileName: attachment.fileName };
   }
 
   async function moveAccountsToContext(accountIds: AccountId[], contextId: ContextId): Promise<void> {
@@ -429,6 +438,7 @@ export default function App() {
                 onSend={handleSend}
                 onReactChat={handleReactChat}
                 onLoadChatImage={loadChatImage}
+                onDownloadEmailAttachment={downloadEmailAttachmentFile}
                 onAddAccount={() => void beginAddAccount()}
                 onReconnectAccount={reconnectAccount}
                 reconnectError={authError}

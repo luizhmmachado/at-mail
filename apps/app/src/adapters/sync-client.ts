@@ -33,7 +33,7 @@ export interface RawMessageDto {
   providerThreadId?: string;
   rfcMessageId?: string;
   folder?: EmailMessage['folder'];
-  attachments?: { id: string; fileName: string; mimeType: string; sizeInBytes?: number; thumbnailUrl?: string; downloadUrl?: string }[];
+  attachments?: { id: string; fileName: string; mimeType: string; sizeInBytes?: number; thumbnailUrl?: string; downloadUrl?: string; providerMessageId?: string; providerAttachmentId?: string }[];
   spaceId?: string;
   spaceName?: string;
   senderName?: string;
@@ -180,6 +180,23 @@ export async function loadChatImage(accountId: string, attachmentName: string, d
   if (!response.ok) throw new Error(await messageResponseError(response));
   const image = await response.json() as { mimeType: string; base64: string };
   return `data:${image.mimeType};base64,${image.base64}`;
+}
+
+export interface EmailAttachmentDownload {
+  base64: string;
+  sizeInBytes: number;
+}
+
+export async function downloadEmailAttachment(accountId: string, messageId: string, attachmentId: string): Promise<EmailAttachmentDownload> {
+  const response = await apiFetch('/messages/attachment', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ accountId, messageId, attachmentId })
+  });
+  if (!response.ok) throw new Error(await messageResponseError(response));
+  const result = await response.json() as { base64?: unknown; sizeInBytes?: unknown };
+  if (typeof result.base64 !== 'string' || result.base64.length === 0) throw new Error('O anexo não está disponível.');
+  return { base64: result.base64, sizeInBytes: typeof result.sizeInBytes === 'number' ? result.sizeInBytes : 0 };
 }
 
 async function messageResponseError(response: Response): Promise<string> {

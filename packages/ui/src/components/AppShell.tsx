@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { BackHandler, Modal, Platform, Pressable, Text, useWindowDimensions, View, type ImageSourcePropType } from 'react-native';
-import type { Account, AccountId, ChatMessage, ContextId, ThreadId, UnifiedThread } from '@mail/core';
+import type { Account, AccountId, Attachment, ChatMessage, ContextId, ThreadId, UnifiedThread } from '@mail/core';
 import { MailThemeProvider, useTheme } from '../theme/MailThemeProvider';
 import { useFeed, useMailActions, useMailSnapshot, useThreadSelectionHandler } from '../store/MailStoreProvider';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
@@ -19,6 +19,7 @@ export interface AppShellProps {
   onSend?: (thread: UnifiedThread, body: string, chatThreadName?: string, attachments?: NewMessageAttachment[], formatted?: boolean) => Promise<void>;
   onReactChat?: (message: ChatMessage, emoji: string) => Promise<void>;
   onLoadChatImage?: (accountId: string, attachmentName: string) => Promise<string>;
+  onDownloadEmailAttachment?: (accountId: string, attachment: Attachment) => Promise<{ base64: string; mimeType: string; fileName: string }>;
   onReconnectAccount?: (account: Account) => Promise<void>;
   reconnectError?: string;
   onAddAccount?: () => void;
@@ -31,16 +32,16 @@ export interface AppShellProps {
   onSearchEmails?: (query: string) => Promise<void>;
 }
 
-export function AppShell({ appIcon, onSend, onReactChat, onLoadChatImage, onReconnectAccount, reconnectError, onAddAccount, onMoveAccounts, onRemoveAccount, onSetAccountNotifications, onSendNewMessage, onLoadOlderEmails, onRefreshEmails, onSearchEmails }: AppShellProps = {}): ReactElement {
+export function AppShell({ appIcon, onSend, onReactChat, onLoadChatImage, onDownloadEmailAttachment, onReconnectAccount, reconnectError, onAddAccount, onMoveAccounts, onRemoveAccount, onSetAccountNotifications, onSendNewMessage, onLoadOlderEmails, onRefreshEmails, onSearchEmails }: AppShellProps = {}): ReactElement {
   const snapshot = useMailSnapshot();
   return (
     <MailThemeProvider mode={snapshot.ui.themeMode}>
-      <ShellBody appIcon={appIcon} onSend={onSend} onReactChat={onReactChat} onLoadChatImage={onLoadChatImage} onReconnectAccount={onReconnectAccount} reconnectError={reconnectError} onAddAccount={onAddAccount} onMoveAccounts={onMoveAccounts} onRemoveAccount={onRemoveAccount} onSetAccountNotifications={onSetAccountNotifications} onSendNewMessage={onSendNewMessage} onLoadOlderEmails={onLoadOlderEmails} onRefreshEmails={onRefreshEmails} onSearchEmails={onSearchEmails} />
+      <ShellBody appIcon={appIcon} onSend={onSend} onReactChat={onReactChat} onLoadChatImage={onLoadChatImage} onDownloadEmailAttachment={onDownloadEmailAttachment} onReconnectAccount={onReconnectAccount} reconnectError={reconnectError} onAddAccount={onAddAccount} onMoveAccounts={onMoveAccounts} onRemoveAccount={onRemoveAccount} onSetAccountNotifications={onSetAccountNotifications} onSendNewMessage={onSendNewMessage} onLoadOlderEmails={onLoadOlderEmails} onRefreshEmails={onRefreshEmails} onSearchEmails={onSearchEmails} />
     </MailThemeProvider>
   );
 }
 
-function ShellBody({ appIcon, onSend, onReactChat, onLoadChatImage, onReconnectAccount, reconnectError, onAddAccount, onMoveAccounts, onRemoveAccount, onSetAccountNotifications, onSendNewMessage, onLoadOlderEmails, onRefreshEmails, onSearchEmails }: AppShellProps): ReactElement {
+function ShellBody({ appIcon, onSend, onReactChat, onLoadChatImage, onDownloadEmailAttachment, onReconnectAccount, reconnectError, onAddAccount, onMoveAccounts, onRemoveAccount, onSetAccountNotifications, onSendNewMessage, onLoadOlderEmails, onRefreshEmails, onSearchEmails }: AppShellProps): ReactElement {
   const theme = useTheme();
   const snapshot = useMailSnapshot();
   const { feed } = useFeed();
@@ -123,7 +124,7 @@ function ShellBody({ appIcon, onSend, onReactChat, onLoadChatImage, onReconnectA
       <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
         <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
           {showReader ? (
-              <ReaderPane thread={selectedThread} onBack={() => setMobilePane('list')} onSend={onSend} onReactChat={onReactChat} onLoadChatImage={onLoadChatImage} />
+              <ReaderPane thread={selectedThread} onBack={() => setMobilePane('list')} onSend={onSend} onReactChat={onReactChat} onLoadChatImage={onLoadChatImage} onDownloadEmailAttachment={onDownloadEmailAttachment} />
           ) : (
             <>
               <View style={{ flex: 1 }}>
@@ -181,7 +182,7 @@ function ShellBody({ appIcon, onSend, onReactChat, onLoadChatImage, onReconnectA
       </View>
 
       <View style={{ flex: 1, minWidth: 0 }}>
-        <ReaderPane thread={selectedThread} onSend={onSend} onReactChat={onReactChat} onLoadChatImage={onLoadChatImage} />
+        <ReaderPane thread={selectedThread} onSend={onSend} onReactChat={onReactChat} onLoadChatImage={onLoadChatImage} onDownloadEmailAttachment={onDownloadEmailAttachment} />
       </View>
 
       <ReconnectAccount onReconnectAccount={onReconnectAccount} reconnectError={reconnectError} />
